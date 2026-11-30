@@ -1,6 +1,17 @@
 package com.muhammedcy.akhris;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.view.ActionMode;
+import android.view.Menu;
+import android.view.MenuItem;
+import org.json.JSONArray;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -46,7 +57,8 @@ public class ReaderActivity extends Activity {
     private FrameLayout root;
     private WebView web;
     private LinearLayout topBar, bottomBar;
-    private TextView tvInfo, tvSize;
+    private TextView tvInfo, tvSize, btnListen;
+    private boolean selecting = false;
     private final View[] swatches = new View[Prefs.COLORS.length];
 
     private int ch, token = 0, inited = -1;
@@ -79,7 +91,7 @@ public class ReaderActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         root = new FrameLayout(this);
-        web = new WebView(this);
+        web = new SelWebView(this);
         WebSettings ws = web.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setAllowFileAccess(false);
@@ -122,9 +134,138 @@ public class ReaderActivity extends Activity {
         lib.save();
     }
 
+    private boolean listening() {
+        return TtsService.running && book != null && book.id.equals(TtsService.bookId);
+    }
+
+    private final Runnable follow = new Runnable() {
+        @Override
+        public void run() {
+            if (book == null) return;
+            if (listening()) {
+                if (book.ch != ch) openChapter(book.ch, book.frac);
+                else if (ready) web.evaluateJavascript("AK.follow(" + book.frac + ")", null);
+            }
+            if (barsShown) updateInfo();
+            h.postDelayed(this, 2000);
+        }
+    };
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (book == null) return;
+        h.removeCallbacks(follow);
+        h.postDelayed(follow, 500);
+    }
+
+    private void toggleListen() {
+        if (listening()) {
+            startService(new Intent(this, TtsService.class).setAction(TtsService.ACTION_STOP));
+            h.postDelayed(this::updateInfo, 300);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 5);
+        }
+        startForegroundService(new Intent(this, TtsService.class).setAction(TtsService.ACTION_START)
+                .putExtra("id", book.id).putExtra("ch", ch).putExtra("frac", book.frac));
+        hideBars();
+        Toast.makeText(this, "Reading aloud. It keeps going with the screen off.", Toast.LENGTH_SHORT).show();
+    }
+
+    private void showQuotes() {
+        hideBars();
+        Quotes.show(this, java.util.Collections.singletonList(book), false, (b, c, f) -> openChapter(c, f));
+    }
+
+    // ---------------- text selection: Copy / Quote ----------------
+
+    private class SelWebView extends WebView {
+        SelWebView(Context c) {
+            super(c);
+        }
+
+        @Override
+        public ActionMode startActionMode(ActionMode.Callback cb, int type) {
+            selecting = true;
+            return super.startActionMode(new SelCallback(cb), type);
+        }
+
+        @Override
+        public ActionMode startActionMode(ActionMode.Callback cb) {
+            selecting = true;
+            return super.startActionMode(new SelCallback(cb));
+        }
+    }
+
+    private class SelCallback extends ActionMode.Callback2 {
+        private final ActionMode.Callback orig;
+
+        SelCallback(ActionMode.Callback o) {
+            orig = o;
+        }
+
+        private void fill(Menu m) {
+            m.clear();
+            m.add(0, 1, 0, "Copy").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+            m.add(0, 2, 1, "Quote").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+        }
+
+        @Override
+        public boolean onCreateActionMode(ActionMode mode, Menu menu) {
+            orig.onCreateActionMode(mode, menu);
+            fill(menu);
+            return true;
+        }
+
+        @Override
+        public boolean onPrepareActionMode(ActionMode mode, Menu menu) {
+            fill(menu);
+            return true;
+        }
+
+        @Override
+        public boolean onActionItemClicked(final ActionMode mode, MenuItem item) {
+            final int id = item.getItemId();
+            web.evaluateJavascript("(function(){var s=window.getSelection();return s?s.toString():'';})()", v -> {
+                String t = "";
+                try {
+                    t = new JSONArray("[" + v + "]").getString(0).trim();
+                } catch (Exception ignored) {
+                }
+                mode.finish();
+                web.evaluateJavascript("window.getSelection().removeAllRanges()", null);
+                if (t.isEmpty()) return;
+                if (id == 1) {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    cm.setPrimaryClip(ClipData.newPlainText("text", t));
+                    Toast.makeText(ReaderActivity.this, "Copied", Toast.LENGTH_SHORT).show();
+                } else {
+                    Quotes.add(ReaderActivity.this, book, t, ch, book.frac);
+                }
+            });
+            return true;
+        }
+
+        @Override
+        public void onDestroyActionMode(ActionMode mode) {
+            h.postDelayed(() -> selecting = false, 300);
+            orig.onDestroyActionMode(mode);
+        }
+
+        @Override
+        public void onGetContentRect(ActionMode mode, View view, android.graphics.Rect outRect) {
+            if (orig instanceof ActionMode.Callback2) ((ActionMode.Callback2) orig).onGetContentRect(mode, view, outRect);
+            else super.onGetContentRect(mode, view, outRect);
+        }
+    }
+
     @Override
     protected void onPause() {
         super.onPause();
+        h.removeCallbacks(follow);
         if (book != null) {
             h.removeCallbacks(saveRun);
             lib.save();
@@ -221,6 +362,14 @@ public class ReaderActivity extends Activity {
         }
         bottomBar.addView(colors);
 
+        LinearLayout row3 = new LinearLayout(this);
+        row3.setGravity(Gravity.CENTER);
+        row3.setPadding(0, dp(8), 0, 0);
+        btnListen = button("▶  Listen", v -> toggleListen());
+        row3.addView(btnListen, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row3.addView(button("❝  Quotes", v -> showQuotes()), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bottomBar.addView(row3);
+
         bottomBar.setVisibility(View.GONE);
         root.addView(bottomBar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
     }
@@ -241,6 +390,7 @@ public class ReaderActivity extends Activity {
     private void updateInfo() {
         tvInfo.setText("Chapter " + (ch + 1) + " / " + epub.spine.size() + "    ·    " + Math.round(book.progress() * 100) + "%");
         tvSize.setText(String.valueOf(Prefs.size(this)));
+        btnListen.setText(listening() ? "■  Stop listening" : "▶  Listen");
         int mode = Prefs.mode(this);
         for (int i = 0; i < swatches.length; i++) {
             GradientDrawable g = new GradientDrawable();
@@ -279,6 +429,7 @@ public class ReaderActivity extends Activity {
     // ---------------- navigation ----------------
 
     private void onTap(float x) {
+        if (selecting) return;
         if (barsShown) {
             hideBars();
             return;
@@ -335,7 +486,7 @@ public class ReaderActivity extends Activity {
         @JavascriptInterface
         public void onScroll(final float f) {
             h.post(() -> {
-                if (!ready) return;
+                if (!ready || listening()) return;
                 book.ch = ch;
                 book.frac = Math.max(0f, Math.min(1f, f));
                 book.last = System.currentTimeMillis();

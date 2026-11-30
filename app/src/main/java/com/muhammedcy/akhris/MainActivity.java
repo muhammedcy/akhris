@@ -109,6 +109,18 @@ public class MainActivity extends Activity {
         ab.setCornerRadius(dp(22));
         add.setBackground(ab);
         add.setOnClickListener(v -> addBooks());
+        TextView qb = new TextView(this);
+        qb.setText("❝ Quotes");
+        qb.setTextColor(getColor(R.color.accent));
+        qb.setTextSize(16);
+        qb.setPadding(dp(12), dp(8), dp(12), dp(8));
+        qb.setOnClickListener(v -> Quotes.show(this, new ArrayList<>(shown), true, (bk, c, f) -> {
+            bk.ch = c;
+            bk.frac = f;
+            lib.save();
+            openBook(bk);
+        }));
+        bar.addView(qb);
         bar.addView(add);
         root.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72)));
 

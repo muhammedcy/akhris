@@ -50,6 +50,7 @@
       go(f);
       setTimeout(function () { go(f); }, 100);
     },
+    follow: function (f) { target = f; go(f); },
     page: function (d) {
       moved = true;
       var h = window.innerHeight, m = max(), y = window.scrollY;
