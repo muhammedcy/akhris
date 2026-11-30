@@ -28,6 +28,7 @@ public class TtsService extends Service {
 
     public static volatile boolean running = false, paused = false;
     public static volatile String bookId = null;
+    public static volatile String curText = null;
 
     private final Handler h = new Handler(Looper.getMainLooper());
     private TextToSpeech tts;
@@ -237,7 +238,9 @@ public class TtsService extends Service {
         if (startOffset > s[0] && startOffset < s[1]) from = startOffset;
         startOffset = -1;
         applyVoice();
-        tts.speak(text.substring(from, s[1]), TextToSpeech.QUEUE_FLUSH, null, uid());
+        String say = text.substring(from, s[1]);
+        curText = say.length() > 60 ? say.substring(0, 60) : say;
+        tts.speak(say, TextToSpeech.QUEUE_FLUSH, null, uid());
         book.ch = ch;
         book.frac = text.length() > 0 ? s[0] / (float) text.length() : 0f;
         book.last = System.currentTimeMillis();

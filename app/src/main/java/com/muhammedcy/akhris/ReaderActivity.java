@@ -59,6 +59,7 @@ public class ReaderActivity extends Activity {
     private LinearLayout topBar, bottomBar;
     private TextView tvInfo, tvSize, btnListen, btnPause, miniText, miniPause;
     private LinearLayout mini;
+    private TextView footer;
     private boolean selecting = false;
     private final View[] swatches = new View[Prefs.COLORS.length];
 
@@ -110,6 +111,18 @@ public class ReaderActivity extends Activity {
 
         final GestureDetector gd = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override
+            public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
+                if (e1 == null || selecting) return false;
+                float dx = e2.getX() - e1.getX(), dy = e2.getY() - e1.getY();
+                if (Math.abs(dx) > dp(40) && Math.abs(dx) > Math.abs(dy) * 1.3f) {
+                    if (barsShown) hideBars();
+                    page(dx < 0 ? 1 : -1);
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
             public boolean onSingleTapUp(MotionEvent e) {
                 WebView.HitTestResult r = web.getHitTestResult();
                 if (r != null && (r.getType() == WebView.HitTestResult.SRC_ANCHOR_TYPE
@@ -145,11 +158,12 @@ public class ReaderActivity extends Activity {
             if (book == null) return;
             if (listening()) {
                 if (book.ch != ch) openChapter(book.ch, book.frac);
-                else if (ready) web.evaluateJavascript("AK.follow(" + book.frac + ")", null);
+                else if (ready && TtsService.curText != null)
+                    web.evaluateJavascript("AK.followText(" + JSONObject.quote(TtsService.curText) + "," + book.frac + ")", null);
             }
             if (barsShown) updateInfo();
             updateListenUi();
-            h.postDelayed(this, 1000);
+            h.postDelayed(this, 700);
         }
     };
 
@@ -166,7 +180,18 @@ public class ReaderActivity extends Activity {
             stopListen();
             return;
         }
-        startListen(null);
+        if (!ready) {
+            startListen(null);
+            return;
+        }
+        web.evaluateJavascript("AK.pageStart()", v -> {
+            String t = "";
+            try {
+                t = new JSONArray("[" + v + "]").getString(0).trim();
+            } catch (Exception ignored) {
+            }
+            startListen(t.isEmpty() ? null : t);
+        });
     }
 
     private void startListen(String find) {
@@ -557,6 +582,13 @@ public class ReaderActivity extends Activity {
         }
         bottomBar.addView(row3);
 
+        footer = new TextView(this);
+        footer.setTextSize(12);
+        footer.setGravity(Gravity.CENTER);
+        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        flp.bottomMargin = dp(10);
+        root.addView(footer, flp);
+
         mini = new LinearLayout(this);
         mini.setGravity(Gravity.CENTER_VERTICAL);
         mini.setPadding(dp(18), dp(4), dp(6), dp(4));
@@ -620,6 +652,7 @@ public class ReaderActivity extends Activity {
         int mode = Prefs.mode(this);
         int bg = Color.parseColor(Prefs.COLORS[mode][0]);
         root.setBackgroundColor(bg);
+        if (footer != null) footer.setTextColor((Color.parseColor(Prefs.COLORS[mode][1]) & 0x00FFFFFF) | 0x88000000);
         web.setBackgroundColor(bg);
         getWindow().setStatusBarColor(bg);
         getWindow().setNavigationBarColor(bg);
@@ -693,6 +726,11 @@ public class ReaderActivity extends Activity {
                 web.setVisibility(View.VISIBLE);
                 if (barsShown) updateInfo();
             });
+        }
+
+        @JavascriptInterface
+        public void onPage(final int c, final int p) {
+            h.post(() -> footer.setText((c + 1) + " / " + p));
         }
 
         @JavascriptInterface
