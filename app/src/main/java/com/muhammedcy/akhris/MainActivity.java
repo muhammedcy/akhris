@@ -42,7 +42,30 @@ public class MainActivity extends Activity {
 
     private Lib lib;
     private ListView list;
-    private TextView empty, status;
+    private TextView empty, status, playerText, playerPause;
+    private LinearLayout player;
+    private final Runnable poll = new Runnable() {
+        @Override
+        public void run() {
+            updatePlayer();
+            ui.postDelayed(this, 1000);
+        }
+    };
+
+    private void updatePlayer() {
+        Lib.Book bk = TtsService.running ? lib.byId(TtsService.bookId) : null;
+        player.setVisibility(bk != null ? View.VISIBLE : View.GONE);
+        if (bk != null) {
+            playerText.setText((TtsService.paused ? "Paused: " : "🔊 ") + bk.title);
+            playerPause.setText(TtsService.paused ? "▶" : "⏸");
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        ui.removeCallbacks(poll);
+    }
     private final List<Lib.Book> shown = new ArrayList<>();
     private Adapter adapter;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -74,6 +97,8 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refresh();
+        ui.removeCallbacks(poll);
+        ui.post(poll);
     }
 
     private void handleIntent(Intent in) {
@@ -123,6 +148,49 @@ public class MainActivity extends Activity {
         bar.addView(qb);
         bar.addView(add);
         root.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72)));
+
+        player = new LinearLayout(this);
+        player.setGravity(Gravity.CENTER_VERTICAL);
+        player.setPadding(dp(18), dp(4), dp(8), dp(4));
+        GradientDrawable pb = new GradientDrawable();
+        pb.setColor(0xFF262626);
+        pb.setCornerRadius(dp(14));
+        player.setBackground(pb);
+        playerText = new TextView(this);
+        playerText.setTextColor(Color.WHITE);
+        playerText.setTextSize(15);
+        playerText.setSingleLine(true);
+        playerText.setEllipsize(TextUtils.TruncateAt.END);
+        player.addView(playerText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        playerPause = new TextView(this);
+        playerPause.setTextColor(Color.WHITE);
+        playerPause.setTextSize(20);
+        playerPause.setGravity(Gravity.CENTER);
+        playerPause.setOnClickListener(v -> {
+            startService(new Intent(this, TtsService.class).setAction(TtsService.ACTION_TOGGLE));
+            TtsService.paused = !TtsService.paused;
+            updatePlayer();
+        });
+        player.addView(playerPause, new LinearLayout.LayoutParams(dp(52), dp(48)));
+        TextView ps = new TextView(this);
+        ps.setText("■");
+        ps.setTextColor(Color.WHITE);
+        ps.setTextSize(20);
+        ps.setGravity(Gravity.CENTER);
+        ps.setOnClickListener(v -> {
+            startService(new Intent(this, TtsService.class).setAction(TtsService.ACTION_STOP));
+            TtsService.running = false;
+            updatePlayer();
+        });
+        player.addView(ps, new LinearLayout.LayoutParams(dp(52), dp(48)));
+        player.setOnClickListener(v -> {
+            Lib.Book bk = lib.byId(TtsService.bookId);
+            if (bk != null) openBook(bk);
+        });
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.setMargins(dp(14), 0, dp(14), dp(8));
+        player.setVisibility(View.GONE);
+        root.addView(player, plp);
 
         status = new TextView(this);
         status.setTextColor(getColor(R.color.muted));

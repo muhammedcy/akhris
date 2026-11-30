@@ -36,6 +36,22 @@ public class Prefs {
         sp(c).edit().putInt("fontsize", Math.max(MIN_SIZE, Math.min(MAX_SIZE, s))).apply();
     }
 
+    public static int ttsRate(Context c) {
+        return sp(c).getInt("ttsRate", 100);
+    }
+
+    public static int ttsPitch(Context c) {
+        return sp(c).getInt("ttsPitch", 100);
+    }
+
+    public static String ttsVoice(Context c) {
+        return sp(c).getString("ttsVoice", "");
+    }
+
+    public static void setTts(Context c, int rate, int pitch, String voice) {
+        sp(c).edit().putInt("ttsRate", rate).putInt("ttsPitch", pitch).putString("ttsVoice", voice == null ? "" : voice).apply();
+    }
+
     public static boolean isLight(int mode) {
         return mode == 0 || mode == 1;
     }

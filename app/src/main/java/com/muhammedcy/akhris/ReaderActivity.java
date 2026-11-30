@@ -57,7 +57,8 @@ public class ReaderActivity extends Activity {
     private FrameLayout root;
     private WebView web;
     private LinearLayout topBar, bottomBar;
-    private TextView tvInfo, tvSize, btnListen;
+    private TextView tvInfo, tvSize, btnListen, btnPause, miniText, miniPause;
+    private LinearLayout mini;
     private boolean selecting = false;
     private final View[] swatches = new View[Prefs.COLORS.length];
 
@@ -147,7 +148,8 @@ public class ReaderActivity extends Activity {
                 else if (ready) web.evaluateJavascript("AK.follow(" + book.frac + ")", null);
             }
             if (barsShown) updateInfo();
-            h.postDelayed(this, 2000);
+            updateListenUi();
+            h.postDelayed(this, 1000);
         }
     };
 
@@ -161,18 +163,195 @@ public class ReaderActivity extends Activity {
 
     private void toggleListen() {
         if (listening()) {
-            startService(new Intent(this, TtsService.class).setAction(TtsService.ACTION_STOP));
-            h.postDelayed(this::updateInfo, 300);
+            stopListen();
             return;
         }
+        startListen(null);
+    }
+
+    private void startListen(String find) {
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 5);
         }
-        startForegroundService(new Intent(this, TtsService.class).setAction(TtsService.ACTION_START)
-                .putExtra("id", book.id).putExtra("ch", ch).putExtra("frac", book.frac));
+        Intent i = new Intent(this, TtsService.class).setAction(TtsService.ACTION_START)
+                .putExtra("id", book.id).putExtra("ch", ch).putExtra("frac", book.frac);
+        if (find != null) i.putExtra("find", find);
+        startForegroundService(i);
         hideBars();
-        Toast.makeText(this, "Reading aloud. It keeps going with the screen off.", Toast.LENGTH_SHORT).show();
+        TtsService.running = true;
+        TtsService.paused = false;
+        TtsService.bookId = book.id;
+        updateListenUi();
+    }
+
+    private void togglePause() {
+        startService(new Intent(this, TtsService.class).setAction(TtsService.ACTION_TOGGLE));
+        TtsService.paused = !TtsService.paused;
+        updateListenUi();
+    }
+
+    private void stopListen() {
+        startService(new Intent(this, TtsService.class).setAction(TtsService.ACTION_STOP));
+        TtsService.running = false;
+        updateListenUi();
+    }
+
+    private void updateListenUi() {
+        boolean on = listening();
+        if (btnListen != null) {
+            btnListen.setText(on ? "■ Stop" : "▶ Listen");
+            btnPause.setVisibility(on ? View.VISIBLE : View.GONE);
+            btnPause.setText(TtsService.paused ? "▶ Resume" : "⏸ Pause");
+        }
+        if (mini != null) {
+            mini.setVisibility(on && !barsShown ? View.VISIBLE : View.GONE);
+            miniText.setText(TtsService.paused ? "Paused" : "🔊 Reading aloud");
+            miniPause.setText(TtsService.paused ? "▶" : "⏸");
+        }
+    }
+
+    // ---------------- voice settings ----------------
+
+    private android.speech.tts.TextToSpeech probe;
+
+    private void voiceDialog() {
+        hideBars();
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setPadding(dp(22), dp(12), dp(22), 0);
+        final int[] rate = {Prefs.ttsRate(this)}, pitch = {Prefs.ttsPitch(this)};
+        final TextView tr = new TextView(this);
+        tr.setText("Speed: " + rate[0] + "%");
+        tr.setTextSize(15);
+        l.addView(tr);
+        android.widget.SeekBar sr = new android.widget.SeekBar(this);
+        sr.setMax(200);
+        sr.setProgress(rate[0] - 50);
+        l.addView(sr);
+        final TextView tp = new TextView(this);
+        tp.setText("Pitch: " + pitch[0] + "%");
+        tp.setTextSize(15);
+        tp.setPadding(0, dp(12), 0, 0);
+        l.addView(tp);
+        android.widget.SeekBar spb = new android.widget.SeekBar(this);
+        spb.setMax(150);
+        spb.setProgress(pitch[0] - 50);
+        l.addView(spb);
+        sr.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(android.widget.SeekBar b, int p, boolean u) {
+                rate[0] = p + 50;
+                tr.setText("Speed: " + rate[0] + "%");
+            }
+
+            public void onStartTrackingTouch(android.widget.SeekBar b) {
+            }
+
+            public void onStopTrackingTouch(android.widget.SeekBar b) {
+            }
+        });
+        spb.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(android.widget.SeekBar b, int p, boolean u) {
+                pitch[0] = p + 50;
+                tp.setText("Pitch: " + pitch[0] + "%");
+            }
+
+            public void onStartTrackingTouch(android.widget.SeekBar b) {
+            }
+
+            public void onStopTrackingTouch(android.widget.SeekBar b) {
+            }
+        });
+        TextView tv = new TextView(this);
+        tv.setText("Voice");
+        tv.setTextSize(15);
+        tv.setPadding(0, dp(12), 0, 0);
+        l.addView(tv);
+        final android.widget.Spinner sp = new android.widget.Spinner(this);
+        l.addView(sp);
+        final java.util.List<String> names = new java.util.ArrayList<>();
+        final java.util.List<String> labels = new java.util.ArrayList<>();
+        names.add("");
+        labels.add("Default (book language)");
+        final android.widget.ArrayAdapter<String> ad = new android.widget.ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, labels);
+        ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        sp.setAdapter(ad);
+
+        if (probe != null) probe.shutdown();
+        probe = new android.speech.tts.TextToSpeech(this, st -> h.post(() -> {
+            if (st != android.speech.tts.TextToSpeech.SUCCESS || probe == null) return;
+            try {
+                String lang = book.lang == null || book.lang.isEmpty() ? Locale.getDefault().getLanguage()
+                        : Locale.forLanguageTag(book.lang).getLanguage();
+                java.util.List<android.speech.tts.Voice> vs = new java.util.ArrayList<>();
+                java.util.List<android.speech.tts.Voice> other = new java.util.ArrayList<>();
+                for (android.speech.tts.Voice v : probe.getVoices()) {
+                    if (v.getLocale() != null && v.getLocale().getLanguage().equals(lang)) vs.add(v);
+                    else other.add(v);
+                }
+                java.util.Comparator<android.speech.tts.Voice> cmp = (a, b2) -> a.getName().compareTo(b2.getName());
+                java.util.Collections.sort(vs, cmp);
+                java.util.Collections.sort(other, cmp);
+                vs.addAll(other);
+                int n = 1;
+                for (android.speech.tts.Voice v : vs) {
+                    names.add(v.getName());
+                    labels.add(n++ + ". " + v.getLocale().getDisplayName() + (v.isNetworkConnectionRequired() ? " (online)" : "")
+                            + "  –  " + v.getName());
+                }
+                ad.notifyDataSetChanged();
+                int sel = names.indexOf(Prefs.ttsVoice(this));
+                sp.setSelection(Math.max(0, sel));
+            } catch (Exception ignored) {
+            }
+        }));
+
+        final android.app.AlertDialog d = new android.app.AlertDialog.Builder(this)
+                .setTitle("Voice settings")
+                .setView(l)
+                .setPositiveButton("Save", (x, w) -> {
+                    int pos = sp.getSelectedItemPosition();
+                    Prefs.setTts(this, rate[0], pitch[0], pos >= 0 && pos < names.size() ? names.get(pos) : "");
+                    Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
+                })
+                .setNeutralButton("Test", null)
+                .setNegativeButton("Phone voices", (x, w) -> {
+                    try {
+                        startActivity(new Intent("com.android.settings.TTS_SETTINGS"));
+                    } catch (Exception e) {
+                        Toast.makeText(this, "Not available", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .create();
+        d.setOnDismissListener(x -> {
+            if (probe != null) {
+                probe.shutdown();
+                probe = null;
+            }
+        });
+        d.setOnShowListener(x -> d.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            if (probe == null) return;
+            try {
+                int pos = sp.getSelectedItemPosition();
+                String name = pos > 0 && pos < names.size() ? names.get(pos) : "";
+                if (name.isEmpty()) {
+                    if (book.lang != null && !book.lang.isEmpty()) probe.setLanguage(Locale.forLanguageTag(book.lang));
+                } else {
+                    for (android.speech.tts.Voice vv : probe.getVoices()) if (vv.getName().equals(name)) probe.setVoice(vv);
+                }
+                probe.setSpeechRate(rate[0] / 100f);
+                probe.setPitch(pitch[0] / 100f);
+                String raw = epub.text(epub.spine.get(ch));
+                String t = raw == null ? "" : EpubBook.plain(raw);
+                int a = Math.min(Math.max(0, Math.round(book.frac * t.length())), Math.max(0, t.length() - 1));
+                String sample = t.substring(a, Math.min(t.length(), a + 180));
+                if (sample.trim().isEmpty()) sample = book.title;
+                probe.speak(sample, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "test");
+            } catch (Exception ignored) {
+            }
+        }));
+        d.show();
     }
 
     private void showQuotes() {
@@ -211,6 +390,7 @@ public class ReaderActivity extends Activity {
             m.clear();
             m.add(0, 1, 0, "Copy").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
             m.add(0, 2, 1, "Quote").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+            m.add(0, 3, 2, "Read").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
         }
 
         @Override
@@ -242,8 +422,10 @@ public class ReaderActivity extends Activity {
                     ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                     cm.setPrimaryClip(ClipData.newPlainText("text", t));
                     Toast.makeText(ReaderActivity.this, "Copied", Toast.LENGTH_SHORT).show();
-                } else {
+                } else if (id == 2) {
                     Quotes.add(ReaderActivity.this, book, t, ch, book.frac);
+                } else {
+                    startListen(t);
                 }
             });
             return true;
@@ -365,10 +547,38 @@ public class ReaderActivity extends Activity {
         LinearLayout row3 = new LinearLayout(this);
         row3.setGravity(Gravity.CENTER);
         row3.setPadding(0, dp(8), 0, 0);
-        btnListen = button("▶  Listen", v -> toggleListen());
-        row3.addView(btnListen, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        row3.addView(button("❝  Quotes", v -> showQuotes()), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnListen = button("▶ Listen", v -> toggleListen());
+        btnPause = button("⏸ Pause", v -> togglePause());
+        TextView bv = button("🔊 Voice", v -> voiceDialog());
+        TextView bq = button("❝ Quotes", v -> showQuotes());
+        for (TextView t : new TextView[]{btnListen, btnPause, bv, bq}) {
+            t.setTextSize(15);
+            row3.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
         bottomBar.addView(row3);
+
+        mini = new LinearLayout(this);
+        mini.setGravity(Gravity.CENTER_VERTICAL);
+        mini.setPadding(dp(18), dp(4), dp(6), dp(4));
+        GradientDrawable mb = new GradientDrawable();
+        mb.setColor(0xF0262626);
+        mb.setCornerRadius(dp(26));
+        mini.setBackground(mb);
+        miniText = new TextView(this);
+        miniText.setTextColor(Color.WHITE);
+        miniText.setTextSize(15);
+        mini.addView(miniText, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        miniPause = button("⏸", v -> togglePause());
+        miniPause.setTextSize(20);
+        mini.addView(miniPause, new LinearLayout.LayoutParams(dp(52), dp(48)));
+        TextView ms = button("■", v -> stopListen());
+        ms.setTextSize(20);
+        mini.addView(ms, new LinearLayout.LayoutParams(dp(52), dp(48)));
+        mini.setVisibility(View.GONE);
+        FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        mlp.bottomMargin = dp(18);
+        root.addView(mini, mlp);
 
         bottomBar.setVisibility(View.GONE);
         root.addView(bottomBar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
@@ -379,18 +589,20 @@ public class ReaderActivity extends Activity {
         updateInfo();
         topBar.setVisibility(View.VISIBLE);
         bottomBar.setVisibility(View.VISIBLE);
+        updateListenUi();
     }
 
     private void hideBars() {
         barsShown = false;
         topBar.setVisibility(View.GONE);
         bottomBar.setVisibility(View.GONE);
+        updateListenUi();
     }
 
     private void updateInfo() {
         tvInfo.setText("Chapter " + (ch + 1) + " / " + epub.spine.size() + "    ·    " + Math.round(book.progress() * 100) + "%");
         tvSize.setText(String.valueOf(Prefs.size(this)));
-        btnListen.setText(listening() ? "■  Stop listening" : "▶  Listen");
+        updateListenUi();
         int mode = Prefs.mode(this);
         for (int i = 0; i < swatches.length; i++) {
             GradientDrawable g = new GradientDrawable();

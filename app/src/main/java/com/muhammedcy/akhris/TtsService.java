@@ -24,7 +24,7 @@ import java.util.Locale;
 public class TtsService extends Service {
 
     public static final String ACTION_START = "start", ACTION_STOP = "stop", ACTION_TOGGLE = "toggle";
-    private static final String CHANNEL = "akhris_tts";
+    private static final String CHANNEL = "akhris_read";
 
     public static volatile boolean running = false, paused = false;
     public static volatile String bookId = null;
@@ -39,6 +39,9 @@ public class TtsService extends Service {
     private final List<int[]> sents = new ArrayList<>();
     private int ch, idx, spoken = 0;
     private float startFrac;
+    private String find;
+    private int startOffset = -1, session = 0;
+    private String voiceSet = null;
     private PowerManager.WakeLock wake;
 
     @Override
@@ -87,6 +90,8 @@ public class TtsService extends Service {
         paused = false;
         ch = in.getIntExtra("ch", 0);
         startFrac = in.getFloatExtra("frac", 0f);
+        find = in.getStringExtra("find");
+        session++;
         goForeground();
         if (wake == null) {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
@@ -95,6 +100,7 @@ public class TtsService extends Service {
         }
         wake.acquire(6 * 60 * 60 * 1000L);
         loadChapter(ch, startFrac);
+        if (find != null) placeAt(find);
         if (tts == null) {
             tts = new TextToSpeech(this, status -> h.post(() -> {
                 ttsOk = status == TextToSpeech.SUCCESS;
@@ -114,13 +120,21 @@ public class TtsService extends Service {
         return START_NOT_STICKY;
     }
 
-    private void setupTts() {
+    private String uid() {
+        return "s" + session + "_" + ch + "_" + idx;
+    }
+
+    private void setupLang() {
         try {
             Locale loc = book.lang == null || book.lang.isEmpty() ? Locale.getDefault() : Locale.forLanguageTag(book.lang);
             int r = tts.setLanguage(loc);
             if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) tts.setLanguage(Locale.getDefault());
         } catch (Exception ignored) {
         }
+    }
+
+    private void setupTts() {
+        if (voiceSet == null) setupLang();
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override
             public void onStart(String id) {
@@ -130,7 +144,7 @@ public class TtsService extends Service {
             public void onDone(final String id) {
                 h.post(() -> {
                     if (!running || paused) return;
-                    if (!("s" + ch + "_" + idx).equals(id)) return;
+                    if (!uid().equals(id)) return;
                     idx++;
                     if (++spoken % 4 == 0) savePos();
                     speakNext();
@@ -138,9 +152,9 @@ public class TtsService extends Service {
             }
 
             @Override
-            public void onError(String id) {
+            public void onError(final String id) {
                 h.post(() -> {
-                    if (!running || paused) return;
+                    if (!running || paused || !uid().equals(id)) return;
                     idx++;
                     speakNext();
                 });
@@ -170,6 +184,43 @@ public class TtsService extends Service {
         if (frac >= 0.999f) idx = Math.max(0, sents.size() - 1);
     }
 
+    /** Start from the selected text: find it in the chapter, nearest to the current position. */
+    private void placeAt(String sel) {
+        String key = sel.replaceAll("\\s+", " ").trim();
+        if (key.length() > 60) key = key.substring(0, 60);
+        if (key.isEmpty() || text.isEmpty()) return;
+        String lt = text.toLowerCase(Locale.ROOT), lk = key.toLowerCase(Locale.ROOT);
+        int want = Math.round(startFrac * text.length()), best = -1;
+        for (int i = lt.indexOf(lk); i >= 0; i = lt.indexOf(lk, i + 1)) {
+            if (best < 0 || Math.abs(i - want) < Math.abs(best - want)) best = i;
+        }
+        if (best < 0) return;
+        idx = 0;
+        while (idx < sents.size() - 1 && sents.get(idx)[1] <= best) idx++;
+        startOffset = best;
+    }
+
+    private void applyVoice() {
+        tts.setSpeechRate(Prefs.ttsRate(this) / 100f);
+        tts.setPitch(Prefs.ttsPitch(this) / 100f);
+        String v = Prefs.ttsVoice(this);
+        if (v.equals(voiceSet)) return;
+        voiceSet = v;
+        try {
+            if (v.isEmpty()) {
+                setupLang();
+            } else if (tts.getVoices() != null) {
+                for (android.speech.tts.Voice x : tts.getVoices()) {
+                    if (x.getName().equals(v)) {
+                        tts.setVoice(x);
+                        break;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private void speakNext() {
         if (!running || paused || !ttsOk) return;
         while (idx >= sents.size()) {
@@ -182,8 +233,11 @@ public class TtsService extends Service {
             loadChapter(ch + 1, 0f);
         }
         int[] s = sents.get(idx);
-        tts.setSpeechRate(1.0f);
-        tts.speak(text.substring(s[0], s[1]), TextToSpeech.QUEUE_FLUSH, null, "s" + ch + "_" + idx);
+        int from = s[0];
+        if (startOffset > s[0] && startOffset < s[1]) from = startOffset;
+        startOffset = -1;
+        applyVoice();
+        tts.speak(text.substring(from, s[1]), TextToSpeech.QUEUE_FLUSH, null, uid());
         book.ch = ch;
         book.frac = text.length() > 0 ? s[0] / (float) text.length() : 0f;
         book.last = System.currentTimeMillis();
@@ -202,7 +256,10 @@ public class TtsService extends Service {
     private Notification build() {
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm.getNotificationChannel(CHANNEL) == null) {
-            nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Reading aloud", NotificationManager.IMPORTANCE_LOW));
+            NotificationChannel nc = new NotificationChannel(CHANNEL, "Reading aloud", NotificationManager.IMPORTANCE_DEFAULT);
+            nc.setSound(null, null);
+            nc.enableVibration(false);
+            nm.createNotificationChannel(nc);
         }
         int fl = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
         PendingIntent open = PendingIntent.getActivity(this, 0,
@@ -216,6 +273,8 @@ public class TtsService extends Service {
                 .setContentIntent(open)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setCategory(Notification.CATEGORY_TRANSPORT)
                 .addAction(new Notification.Action.Builder(null, paused ? "Play" : "Pause", toggle).build())
                 .addAction(new Notification.Action.Builder(null, "Stop", stop).build())
                 .build();
